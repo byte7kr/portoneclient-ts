@@ -2,6 +2,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance, AxiosResponse, AxiosError } from 'axios';
 import { PortoneApiException } from '../../../domain/payment/exception/PortoneApiException';
+import { PortonePaymentCancelRequest } from './dto/request/PortonePaymentCancelRequest.interface';
+import { PortonePaymentCancelResponse } from './dto/response/PortonePaymentCancelResponse.interface';
+import { PortonePaymentResponse } from './dto/response/PortonePaymentResponse.interface';
 
 /**
  * 포트원 API HTTP 클라이언트
@@ -104,16 +107,301 @@ export class PortOneClassicClient {
   }
 
   /**
+   * 결제 정보 조회
+   * @description
+   * - 포트원 결제 정보 단건 조회
+   * - 결제 상태, 금액, 결제 방법 등 상세 정보 반환
+   * @param paymentId - 포트원 결제 ID
+   * @returns Promise<포트원 결제 정보>
+   */
+  async getPayment(paymentId: string): Promise<PortonePaymentResponse> {
+    try {
+      this.logger.debug(
+        `Getting payment from PortOne - paymentId: ${paymentId}`,
+      );
+
+      const response = await this.get<PortonePaymentResponse>(
+        '/payments/' + encodeURIComponent(paymentId),
+      );
+      const payment = response.data;
+
+      if (!payment) {
+        throw new PortoneApiException(
+          'PAYMENT_NOT_FOUND',
+          `Payment not found - paymentId: ${paymentId}`,
+        );
+      }
+
+      return payment;
+    } catch (error) {
+      if (error instanceof PortoneApiException) {
+        throw error;
+      }
+
+      this.logger.error(
+        `Failed to get payment - paymentId: ${paymentId}`,
+        error,
+      );
+      throw new PortoneApiException(
+        'PAYMENT_QUERY_FAILED',
+        `Failed to get payment from PortOne - paymentId: ${paymentId}`,
+      );
+    }
+  }
+
+  /**
+   * 결제 취소
+   * @description
+   * - 포트원 결제 취소 요청
+   * - 전액 취소 또는 부분 취소 지원
+   * @param paymentId - 포트원 결제 ID
+   * @param request - 취소 파라미터
+   * @returns Promise<취소 정보>
+   */
+  async cancelPayment(
+    paymentId: string,
+    request: PortonePaymentCancelRequest,
+  ): Promise<PortonePaymentCancelResponse> {
+    try {
+      this.logger.debug(
+        `Cancelling payment - paymentId: ${paymentId}`,
+        request,
+      );
+
+      const cancelRequest = {
+        storeId:
+          request.storeId ||
+          this.configService.getOrThrow<string>('PORTONE_STORE_ID'),
+        amount: request.amount,
+        taxFreeAmount: request.taxFreeAmount,
+        vatAmount: request.vatAmount,
+        reason: request.reason,
+        requester: request.requester,
+        promotionDiscountRetainOption: request.promotionDiscountRetainOption,
+        currentCancellableAmount: request.currentCancellableAmount,
+        refundAccount: request.refundAccount,
+      };
+
+      const response = await this.post(
+        '/payments/' + encodeURIComponent(paymentId) + '/cancel',
+        cancelRequest,
+      );
+
+      return response.data;
+    } catch (error) {
+      if (error instanceof PortoneApiException) {
+        throw error;
+      }
+
+      this.logger.error(
+        `Failed to cancel payment - paymentId: ${paymentId}`,
+        error,
+      );
+      throw new PortoneApiException(
+        'PAYMENT_CANCEL_FAILED',
+        `Failed to cancel payment - paymentId: ${paymentId}`,
+      );
+    }
+  }
+
+  /**
+   * 빌링키 결제 요청
+   * @description
+   * - 빌링키를 사용한 결제 처리
+   * - 포트원 V2 API 사용
+   * @param paymentId - 결제 ID
+   * @param billingKeyId - 빌링키 ID
+   * @param data - 결제 데이터
+   * @returns Promise<결제 결과>
+   */
+  async payWithBillingKey(
+    paymentId: string,
+    billingKeyId: string,
+    data: {
+      storeId?: string;
+      channelKey?: string;
+      orderName: string;
+      customer?: {
+        id?: string;
+        name?: string;
+        email?: string;
+        phoneNumber?: string;
+        address?: {
+          addressLine1: string;
+          addressLine2: string;
+          city?: string;
+          province?: string;
+          country?: string;
+          zipcode?: string;
+        };
+        businessRegistrationNumber?: string;
+        customData?: string;
+      };
+      amount: {
+        total: number;
+        taxFree?: number;
+        vat?: number;
+        currency: string;
+      };
+      installmentMonth?: number;
+      useFreeInterestFromMerchant?: boolean;
+      useCardPoint?: boolean;
+      cashReceipt?: {
+        country?: string;
+      };
+      noticeUrls?: string[];
+      products?: Array<{
+        id: string;
+        name: string;
+        tag?: string;
+        code?: string;
+        amount: number;
+        quantity: number;
+        link?: string;
+        productCount?: number;
+        productType?: string;
+        shippingAddress?: {
+          addressLine1: string;
+          addressLine2: string;
+          city?: string;
+          province?: string;
+          country?: string;
+        };
+      }>;
+      promotionId?: string;
+      locale?: string;
+      bypass?: Record<string, unknown>;
+    },
+  ): Promise<PortonePaymentResponse> {
+    const requestBody = {
+      storeId:
+        data.storeId ||
+        this.configService.getOrThrow<string>('PORTONE_STORE_ID'),
+      billingKey: billingKeyId,
+      channelKey: data.channelKey,
+      orderName: data.orderName,
+      customer: data.customer,
+      amount: data.amount,
+      installmentMonth: data.installmentMonth,
+      useFreeInterestFromMerchant: data.useFreeInterestFromMerchant,
+      useCardPoint: data.useCardPoint,
+      cashReceipt: data.cashReceipt,
+      noticeUrls: data.noticeUrls,
+      products: data.products,
+      promotionId: data.promotionId,
+      locale: data.locale,
+      bypass: data.bypass,
+    };
+
+    this.logger.log(
+      `Requesting billing key payment - paymentId: ${paymentId}, billingKey: ${billingKeyId}, amount: ${data.amount.total}`,
+    );
+
+    try {
+      const response = await this.post<PortonePaymentResponse>(
+        '/payments/' + paymentId + '/billing-key',
+        requestBody,
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error(
+        `Billing key payment failed - paymentId: ${paymentId}, error: ${error instanceof Error ? error.message : String(error)}`,
+      );
+
+      throw new PortoneApiException(
+        'BILLING_KEY_PAYMENT_FAILED',
+        `빌링키 결제에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /**
+   * 웹훅 재발송
+   * @description
+   * - 포트원 웹훅 재발송 요청
+   * @param paymentId - 결제 ID
+   * @param storeId - 상점 ID (선택)
+   * @param webhookId - 웹훅 ID (선택)
+   * @returns Promise<웹훅 재발송 결과>
+   */
+  async resendWebhook(
+    paymentId: string,
+    storeId?: string,
+    webhookId?: string,
+  ): Promise<{
+    webhook: {
+      paymentStatus?: string;
+      id: string;
+      status?: string;
+      url: string;
+      isAsync?: boolean;
+      currentExecutionCount?: number;
+      maxExecutionCount?: number;
+      trigger?: string;
+      request?: {
+        header?: string;
+        body: string;
+        requestedAt?: string;
+      };
+      response?: {
+        code: string;
+        header: string;
+        body: string;
+        respondedAt: string;
+      };
+      triggeredAt?: string;
+    };
+  }> {
+    const requestBody: { storeId?: string; webhookId?: string } = {};
+    if (storeId) {
+      requestBody.storeId = storeId;
+    }
+    if (webhookId) {
+      requestBody.webhookId = webhookId;
+    }
+
+    this.logger.log(
+      `Requesting webhook resend - paymentId: ${paymentId}, webhookId: ${webhookId || 'latest'}`,
+    );
+
+    try {
+      const response = await this.post(
+        '/payments/' + paymentId + '/resend-webhook',
+        requestBody,
+      );
+
+      this.logger.log(
+        `Webhook resend completed - paymentId: ${paymentId}, webhookId: ${response.data.webhook.id}`,
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error(
+        `Webhook resend failed - paymentId: ${paymentId}, error: ${error instanceof Error ? error.message : String(error)}`,
+      );
+
+      throw new PortoneApiException(
+        'WEBHOOK_RESEND_FAILED',
+        `웹훅 재발송에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /**
    * GET 요청
    */
-  async get<T = any>(url: string, config?: any): Promise<AxiosResponse<T>> {
+  private async get<T = any>(
+    url: string,
+    config?: any,
+  ): Promise<AxiosResponse<T>> {
     return this.axiosInstance.get<T>(url, config);
   }
 
   /**
    * POST 요청
    */
-  async post<T = any>(
+  private async post<T = any>(
     url: string,
     data?: any,
     config?: any,
@@ -124,7 +412,7 @@ export class PortOneClassicClient {
   /**
    * PUT 요청
    */
-  async put<T = any>(
+  private async put<T = any>(
     url: string,
     data?: any,
     config?: any,
@@ -135,14 +423,17 @@ export class PortOneClassicClient {
   /**
    * DELETE 요청
    */
-  async delete<T = any>(url: string, config?: any): Promise<AxiosResponse<T>> {
+  private async delete<T = any>(
+    url: string,
+    config?: any,
+  ): Promise<AxiosResponse<T>> {
     return this.axiosInstance.delete<T>(url, config);
   }
 
   /**
    * PATCH 요청
    */
-  async patch<T = any>(
+  private async patch<T = any>(
     url: string,
     data?: any,
     config?: any,
